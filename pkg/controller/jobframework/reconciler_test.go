@@ -3063,10 +3063,11 @@ func TestReconcileGenericJobWithWaitForPodsReady(t *testing.T) {
 		features      map[featuregate.Feature]bool
 		workload      *kueue.Workload
 		// extraWorkloads must never get a PodsReady condition.
-		extraWorkloads   []client.Object
-		job              GenericJob
-		wantError        error
-		wantPodCondition *metav1.Condition
+		extraWorkloads    []client.Object
+		job               GenericJob
+		wantError         error
+		wantQuotaReleased bool
+		wantPodCondition  *metav1.Condition
 	}{
 		"pending scale-up probe with the default atomic strategy: readiness uses the admitted count": {
 			workload:         admittedSlice.Clone().Obj(),
@@ -3090,6 +3091,18 @@ func TestReconcileGenericJobWithWaitForPodsReady(t *testing.T) {
 			workload:         resetWorkload.Clone().Condition(notReady).Condition(scheduled).Obj(),
 			job:              (*job.Job)(resetJob.Clone().Obj()),
 			wantPodCondition: &notReady,
+		},
+		"evicted workload holding quota releases it before PodsReady is updated": {
+			workload: resetWorkload.Clone().
+				Admission(&kueue.Admission{ClusterQueue: "default-cq"}).
+				Condition(metav1.Condition{Type: kueue.WorkloadQuotaReserved, Status: metav1.ConditionTrue, Reason: "QuotaReserved"}).
+				AdmittedAt(true, admittedAt).
+				Condition(metav1.Condition{Type: kueue.WorkloadEvicted, Status: metav1.ConditionTrue, Reason: kueue.WorkloadEvictedByPreemption}).
+				Condition(ready).
+				Obj(),
+			job:               (*job.Job)(resetJob.Clone().Obj()),
+			wantPodCondition:  &ready,
+			wantQuotaReleased: true,
 		},
 		"update podready condition failed": {
 			features: map[featuregate.Feature]bool{
@@ -3583,6 +3596,9 @@ func TestReconcileGenericJobWithWaitForPodsReady(t *testing.T) {
 			}
 			if diff := cmp.Diff(wantScheduled, apimeta.FindStatusCondition(gotWl.Status.Conditions, kueue.WorkloadPodsScheduled)); diff != "" {
 				t.Errorf("unexpected PodsScheduled condition (-want,+got):\n%s", diff)
+			}
+			if tc.wantQuotaReleased && workload.HasQuotaReservation(&gotWl) {
+				t.Error("workload still holds its quota reservation")
 			}
 			gotPodCondition := apimeta.FindStatusCondition(gotWl.Status.Conditions, kueue.WorkloadPodsReady)
 			if diff := cmp.Diff(tc.wantPodCondition, gotPodCondition, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration")); diff != "" {

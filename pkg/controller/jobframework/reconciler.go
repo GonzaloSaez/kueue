@@ -778,6 +778,12 @@ func (r *JobReconciler) reconcileReclaimablePods(ctx context.Context, job Generi
 }
 
 func (r *JobReconciler) reconcilePodsReady(ctx context.Context, job GenericJob, wl *kueue.Workload) (done bool, result ctrl.Result, err error) {
+	if workload.IsEvicted(wl) && workload.HasQuotaReservation(wl) {
+		// Pods going away here is the eviction itself, not a failure to recover
+		// from. Do not delay releasing the quota with a PodsReady write; the
+		// condition is reset once the quota is released.
+		return false, ctrl.Result{}, nil
+	}
 	if r.waitForPodsReady || waitforpodsready.WorkloadLevelWaitForPodsReadyEnabled() {
 		ctrl.LoggerFrom(ctx).V(5).Info("Handling a job when waitForPodsReady is enabled")
 		updated, err := r.reconcilePodsReadyCondition(ctx, job, wl)
